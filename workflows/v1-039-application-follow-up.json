@@ -1,0 +1,433 @@
+{
+  "name": "V1-039 Application follow-up",
+  "active": false,
+  "nodes": [
+    {
+      "id": "follow-up-webhook",
+      "name": "Follow-up webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "v1/application-follow-ups",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "00000000-0000-4000-8000-000000000039",
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "CAREEROS_FOLLOW_UP_INGRESS"
+        }
+      }
+    },
+    {
+      "id": "validate-follow-up-command",
+      "name": "Validate follow-up command",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const { body, headers } = $input.first().json;\nconst uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;\nconst reply = (httpStatus, code) => [{ json: { httpStatus, result: { code } } }];\n\nif (typeof headers?.authorization !== 'string' || !/^Bearer [A-Za-z0-9._~+/-]+=*$/i.test(headers.authorization)) {\n  return reply(401, 'user_token_required');\n}\nif (!uuid.test(headers['x-correlation-id'] ?? '')) {\n  return reply(422, 'invalid_correlation_id');\n}\nconst { action, applicationId, delayDays, draftId, version, contentSha256, approvalId, confirmed } = body ?? {};\nconst baseFields = ['action', 'applicationId', 'delayDays'];\nconst confirmationFields = ['draftId', 'version', 'contentSha256', 'approvalId', 'confirmed'];\nconst validAction = action === 'prepare' || action === 'deliver';\nconst allowed = action === 'deliver' ? [...baseFields, ...confirmationFields] : baseFields;\nif (!validAction || !uuid.test(applicationId ?? '') || !Number.isInteger(delayDays)\n    || delayDays < 1 || delayDays > 365 || Object.keys(body ?? {}).some(key => !allowed.includes(key))) {\n  return reply(422, 'invalid_follow_up_command');\n}\nif (action === 'deliver' && (confirmed !== true || !uuid.test(draftId ?? '') || !uuid.test(approvalId ?? '')\n    || !Number.isInteger(version) || version < 1 || version > 2147483647\n    || !/^[a-f0-9]{64}$/.test(contentSha256 ?? ''))) {\n  return reply(422, 'explicit_confirmation_required');\n}\n\nconst command = { action, applicationId: applicationId.toLowerCase(), delayDays };\nif (action === 'deliver') {\n  Object.assign(command, { draftId: draftId.toLowerCase(), version, contentSha256, approvalId: approvalId.toLowerCase() });\n}\nreturn [{ json: {\n  command, operation: 'history', correlationId: headers['x-correlation-id'],\n  attempt: 0, pages: 0, path: '/v1/applications/' + command.applicationId + '/history?pageSize=100'\n} }];"
+      }
+    },
+    {
+      "id": "has-service-request",
+      "name": "Has service request",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "has-service-request",
+              "leftValue": "={{ Boolean($json.operation) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "prepare-service-request",
+      "name": "Prepare service request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        180
+      ],
+      "parameters": {
+        "jsCode": "return $input.all();"
+      }
+    },
+    {
+      "id": "is-write-operation",
+      "name": "Is write operation",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        180
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "is-write-operation",
+              "leftValue": "={{ $json.method === 'POST' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "write-careeros-service",
+      "name": "Write CareerOS service",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        30
+      ],
+      "parameters": {
+        "url": "={{ ($json.operation === 'history' ? $env.APPLICATION_SERVICE_URL : $env.COMMUNICATION_SERVICE_URL).replace(/\\/$/, '') + $json.path }}",
+        "sendHeaders": true,
+        "specifyHeaders": "json",
+        "jsonHeaders": "={{ JSON.stringify({ Authorization: $('Follow-up webhook').first().json.headers.authorization, 'X-Correlation-ID': $json.correlationId, ...($json.key ? {'Idempotency-Key': $json.key} : {}) }) }}",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        },
+        "method": "POST",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify($json.payload) }}"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "read-careeros-service",
+      "name": "Read CareerOS service",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        330
+      ],
+      "parameters": {
+        "url": "={{ ($json.operation === 'history' ? $env.APPLICATION_SERVICE_URL : $env.COMMUNICATION_SERVICE_URL).replace(/\\/$/, '') + $json.path }}",
+        "sendHeaders": true,
+        "specifyHeaders": "json",
+        "jsonHeaders": "={{ JSON.stringify({ Authorization: $('Follow-up webhook').first().json.headers.authorization, 'X-Correlation-ID': $json.correlationId, ...($json.key ? {'Idempotency-Key': $json.key} : {}) }) }}",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        },
+        "method": "GET"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "process-service-response",
+      "name": "Process service response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        180
+      ],
+      "parameters": {
+        "jsCode": "const request = $('Prepare service request').all(0, $runIndex)[0].json;\nconst { command, operation, correlationId } = request;\nconst { statusCode, body } = $input.first().json;\nconst uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;\nconst reply = (httpStatus, result) => [{ json: { httpStatus, correlationId, result } }];\nconst problem = (httpStatus, code) => reply(httpStatus, { code });\nconst next = (changes) => [{ json: { ...request, retry: false, attempt: 0, ...changes } }];\nconst malformed = () => problem(502, 'invalid_service_response');\nconst historyPath = '/v1/applications/' + command.applicationId + '/history?pageSize=100';\nconst draftPath = '/v1/message-drafts';\n\nif (!statusCode || statusCode === 408 || statusCode === 429 || statusCode >= 500) {\n  if (request.attempt < 2) {\n    return next({ retry: true, attempt: request.attempt + 1 });\n  }\n  return reply(503, { code: 'dependency_unavailable', operation, retrySafe: true });\n}\nif (statusCode !== 200 && statusCode !== 201) {\n  if (![401, 403, 404, 409, 422].includes(statusCode)) return malformed();\n  return problem(statusCode, statusCode === 409 ? 'follow_up_conflict' : 'service_rejected_follow_up');\n}\n\nif (operation === 'history') {\n  const cursor = body?.page?.nextCursor;\n  if (!Array.isArray(body?.items) || !(cursor === null || uuid.test(cursor ?? ''))) return malformed();\n\n  let latest = request.latest;\n  for (const activity of body.items) {\n    if (activity.applicationId !== command.applicationId || !Number.isSafeInteger(activity.position)\n        || activity.position <= (latest?.position ?? 0) || !uuid.test(activity.transitionId ?? '')\n        || !uuid.test(activity.reportedBy ?? '') || !Number.isFinite(Date.parse(activity.reportedAt))) {\n      return malformed();\n    }\n    latest = {\n      position: activity.position, status: activity.status, transitionId: activity.transitionId,\n      reportedBy: activity.reportedBy, reportedAt: activity.reportedAt\n    };\n  }\n  if (cursor !== null) {\n    if (!body.items.length || cursor === request.cursor) return malformed();\n    if (request.pages === 9) return problem(503, 'history_page_limit');\n    return next({ latest, cursor, pages: request.pages + 1, path: historyPath + '&cursor=' + cursor });\n  }\n  if (['rejected', 'withdrawn', 'archived'].includes(latest?.status)) {\n    return reply(200, { status: 'cancelled' });\n  }\n  if (!latest || ['draft', 'ready_for_approval'].includes(latest.status)) {\n    return reply(200, { status: 'not_applicable' });\n  }\n  if (!['submitted', 'acknowledged', 'interview', 'offer'].includes(latest.status)) return malformed();\n\n  const dueAt = new Date(Date.parse(latest.reportedAt) + command.delayDays * 86_400_000).toISOString();\n  if (Date.parse(dueAt) > Date.now()) return reply(200, { status: 'not_due', dueAt });\n\n  const writing = request.recheck === true;\n  if (writing) {\n    if (latest.transitionId !== request.preparedFor) return problem(409, 'follow_up_activity_changed');\n    const versionPath = draftPath + '/' + command.draftId + '/versions/' + command.version;\n    return next({\n      operation: 'delivery', path: versionPath + '/deliveries', method: 'POST',\n      key: 'follow-up-delivery:v1:' + command.draftId + ':' + command.version,\n      payload: { confirmed: true, approvalId: command.approvalId }\n    });\n  }\n  return next({\n    operation: 'draft', path: draftPath, method: 'POST', dueAt, preparedFor: latest.transitionId,\n    recipient: latest.reportedBy, key: 'follow-up-draft:v1:' + command.applicationId + ':' + latest.transitionId,\n    payload: { message: {\n      channel: 'in_app',\n      recipients: [{ reference: latest.reportedBy, displayName: 'CareerOS' }],\n      body: 'Bonjour, je me permets de revenir vers vous au sujet de ma candidature. Auriez-vous des nouvelles à me communiquer ? Merci pour votre retour.'\n    } }\n  });\n}\n\nif (operation === 'draft') {\n  if (!uuid.test(body?.draftId ?? '') || body?.version !== 1\n      || !/^[a-f0-9]{64}$/.test(body.contentSha256 ?? '')) return malformed();\n  if (command.action === 'prepare') {\n    return reply(200, {\n      status: 'draft_ready', dueAt: request.dueAt, draftId: body.draftId,\n      version: body.version, contentSha256: body.contentSha256\n    });\n  }\n  if (body.draftId !== command.draftId) return problem(409, 'follow_up_draft_mismatch');\n  return next({\n    operation: 'preview', method: 'GET', key: null, payload: null,\n    path: draftPath + '/' + command.draftId + '/versions/' + command.version + '/preview'\n  });\n}\n\nif (operation === 'preview') {\n  if (body?.draftId !== command.draftId || body.version !== command.version\n      || body.contentSha256 !== command.contentSha256 || body.message?.channel !== 'in_app'\n      || body.message.recipients?.length !== 1 || body.message.recipients[0].reference !== request.recipient) {\n    return problem(409, 'follow_up_preview_mismatch');\n  }\n  return next({\n    operation: 'history', method: 'GET', path: historyPath, latest: null, cursor: null, pages: 0, recheck: true\n  });\n}\n\nconst outcome = body?.outcome;\nif (!uuid.test(body?.deliveryId ?? '') || body.draftId !== command.draftId || body.version !== command.version\n    || body.approvalId !== command.approvalId || body.contentSha256 !== command.contentSha256) return malformed();\nif (outcome?.status === 'delivered' && uuid.test(outcome.inAppMessageId ?? '')) {\n  return reply(200, { status: 'delivered', deliveryId: body.deliveryId, inAppMessageId: outcome.inAppMessageId });\n}\nif (outcome?.status === 'failed' && typeof outcome.failureCode === 'string' && typeof outcome.retrySafe === 'boolean') {\n  return reply(200, {\n    status: 'delivery_failed', deliveryId: body.deliveryId, failureCode: outcome.failureCode, retrySafe: outcome.retrySafe\n  });\n}\nreturn malformed();"
+      }
+    },
+    {
+      "id": "retry-transient-failure",
+      "name": "Retry transient failure",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1540,
+        180
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "retry-transient-failure",
+              "leftValue": "={{ $json.retry === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "wait-before-retry",
+      "name": "Wait before retry",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1540,
+        -40
+      ],
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": "={{ $json.attempt }}",
+        "unit": "seconds"
+      }
+    },
+    {
+      "id": "return-follow-up-result",
+      "name": "Return follow-up result",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        660,
+        420
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.result }}",
+        "options": {
+          "responseCode": "={{ $json.httpStatus }}",
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              },
+              {
+                "name": "X-Correlation-ID",
+                "value": "={{ $json.correlationId ?? '' }}"
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Follow-up webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate follow-up command",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate follow-up command": {
+      "main": [
+        [
+          {
+            "node": "Has service request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has service request": {
+      "main": [
+        [
+          {
+            "node": "Prepare service request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return follow-up result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare service request": {
+      "main": [
+        [
+          {
+            "node": "Is write operation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process service response": {
+      "main": [
+        [
+          {
+            "node": "Retry transient failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retry transient failure": {
+      "main": [
+        [
+          {
+            "node": "Wait before retry",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Has service request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait before retry": {
+      "main": [
+        [
+          {
+            "node": "Has service request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is write operation": {
+      "main": [
+        [
+          {
+            "node": "Write CareerOS service",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read CareerOS service",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write CareerOS service": {
+      "main": [
+        [
+          {
+            "node": "Process service response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read CareerOS service": {
+      "main": [
+        [
+          {
+            "node": "Process service response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false,
+    "executionTimeout": 55
+  },
+  "meta": {
+    "careeros": {
+      "story": "V1-039",
+      "maxAttemptsPerRequest": 3,
+      "backoffSeconds": [
+        1,
+        2
+      ]
+    }
+  },
+  "versionId": "00000000-0000-4000-8000-000000000039"
+}
