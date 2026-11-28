@@ -100,8 +100,9 @@
         "specifyHeaders": "json",
         "jsonHeaders": "={{ JSON.stringify({ Authorization: $('Follow-up webhook').first().json.headers.authorization, 'X-Correlation-ID': $json.correlationId, ...($json.key ? {'Idempotency-Key': $json.key} : {}) }) }}",
         "sendBody": "={{ $json.method === 'POST' }}",
+        "contentType": "json",
         "specifyBody": "json",
-        "jsonBody": "={{ $json.payload }}",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}",
         "options": {
           "timeout": 3000,
           "redirect": {

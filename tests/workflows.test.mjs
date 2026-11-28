@@ -33,6 +33,8 @@ test('follow-up uses private ingress, preserves user authorization and disables 
   assert.equal(trigger.credentials.httpHeaderAuth.name, 'CAREEROS_FOLLOW_UP_INGRESS');
   const request = value.nodes.find(node => node.type === 'n8n-nodes-base.httpRequest');
   assert.match(request.parameters.jsonHeaders, /headers\.authorization/u);
+  assert.equal(request.parameters.contentType, 'json');
+  assert.equal(request.parameters.jsonBody, '={{ JSON.stringify($json.payload) }}');
   assert.equal(request.parameters.options.redirect.redirect.followRedirects, false);
   assert.equal(value.settings.saveDataErrorExecution, 'none');
   assert.equal(value.settings.saveDataSuccessExecution, 'none');
