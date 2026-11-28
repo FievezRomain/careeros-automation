@@ -14,6 +14,35 @@ Workflow definitions, approval gates, retry policy and runbook documentation.
 - Outputs: Idempotent service commands and workflow status events.
 - Dependencies: CareerOS service APIs and configured n8n credentials outside the repository.
 
+## V1-039 application follow-up
+
+Import `v1-039-application-follow-up.json` into a private n8n instance and bind
+the Header Auth credential `CAREEROS_FOLLOW_UP_INGRESS` to the header
+`X-CareerOS-Workflow-Key`. The calling backend adds this credential server-side.
+Configure `APPLICATION_SERVICE_URL` and `COMMUNICATION_SERVICE_URL` with trusted
+service origins and enable environment access for this isolated workflow instance.
+The webhook is inactive on import and requires publication after configuration.
+
+The backend sends a `prepare` command with the application UUID, user-selected
+delay in days, correlation UUID and the user's CareerOS access token. The
+workflow reads the owned status history using that token, evaluates the latest
+recorded activity, and creates or recovers a single in-app draft for that
+activity when due. Terminal statuses cancel the follow-up. A workflow trigger
+can call this command when checking a specific application and delay.
+
+After reviewing the exact preview and storing approval via Communication,
+the person's action issues a `deliver` command with the draft UUID, version,
+digest, approval UUID and explicit confirmation. The workflow checks the
+preview, re-reads the application's history and delegates to Communication
+for approval validation, the idempotent in-app delivery and its receipt.
+
+Transport failures, HTTP 408/429 and 5xx responses get at most three attempts
+per service request with one- and two-second delays. Each retry uses the same
+request and key. An exhausted request returns `dependency_unavailable`; a
+recorded failed delivery returns the failure receipt. Execution payloads and
+credentials are excluded from persisted workflow execution data. The workspace
+publishes the command and result schemas in the Automation OpenAPI contract.
+
 ## V1-056 daily discovery
 
 - `v1-056-profile-search-projection.json` consumes
