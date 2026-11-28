@@ -85,24 +85,52 @@
       }
     },
     {
-      "id": "call-careeros-service",
-      "name": "Call CareerOS service",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
+      "id": "is-write-operation",
+      "name": "Is write operation",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
       "position": [
         880,
         180
       ],
       "parameters": {
-        "method": "={{ $json.method ?? 'GET' }}",
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "is-write-operation",
+              "leftValue": "={{ $json.method === 'POST' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "write-careeros-service",
+      "name": "Write CareerOS service",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        30
+      ],
+      "parameters": {
         "url": "={{ ($json.operation === 'history' ? $env.APPLICATION_SERVICE_URL : $env.COMMUNICATION_SERVICE_URL).replace(/\\/$/, '') + $json.path }}",
         "sendHeaders": true,
         "specifyHeaders": "json",
         "jsonHeaders": "={{ JSON.stringify({ Authorization: $('Follow-up webhook').first().json.headers.authorization, 'X-Correlation-ID': $json.correlationId, ...($json.key ? {'Idempotency-Key': $json.key} : {}) }) }}",
-        "sendBody": "={{ $json.method === 'POST' }}",
-        "contentType": "json",
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify($json.payload) }}",
         "options": {
           "timeout": 3000,
           "redirect": {
@@ -117,7 +145,45 @@
               "responseFormat": "json"
             }
           }
-        }
+        },
+        "method": "POST",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify($json.payload) }}"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "read-careeros-service",
+      "name": "Read CareerOS service",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        330
+      ],
+      "parameters": {
+        "url": "={{ ($json.operation === 'history' ? $env.APPLICATION_SERVICE_URL : $env.COMMUNICATION_SERVICE_URL).replace(/\\/$/, '') + $json.path }}",
+        "sendHeaders": true,
+        "specifyHeaders": "json",
+        "jsonHeaders": "={{ JSON.stringify({ Authorization: $('Follow-up webhook').first().json.headers.authorization, 'X-Correlation-ID': $json.correlationId, ...($json.key ? {'Idempotency-Key': $json.key} : {}) }) }}",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        },
+        "method": "GET"
       },
       "onError": "continueRegularOutput"
     },
@@ -127,7 +193,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1100,
+        1320,
         180
       ],
       "parameters": {
@@ -140,7 +206,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        1320,
+        1540,
         180
       ],
       "parameters": {
@@ -173,7 +239,7 @@
       "type": "n8n-nodes-base.wait",
       "typeVersion": 1.1,
       "position": [
-        1320,
+        1540,
         -40
       ],
       "parameters": {
@@ -257,18 +323,7 @@
       "main": [
         [
           {
-            "node": "Call CareerOS service",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Call CareerOS service": {
-      "main": [
-        [
-          {
-            "node": "Process service response",
+            "node": "Is write operation",
             "type": "main",
             "index": 0
           }
@@ -309,6 +364,46 @@
         [
           {
             "node": "Has service request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is write operation": {
+      "main": [
+        [
+          {
+            "node": "Write CareerOS service",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read CareerOS service",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write CareerOS service": {
+      "main": [
+        [
+          {
+            "node": "Process service response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read CareerOS service": {
+      "main": [
+        [
+          {
+            "node": "Process service response",
             "type": "main",
             "index": 0
           }
