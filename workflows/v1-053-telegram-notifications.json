@@ -159,7 +159,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        1320,
+        1540,
         -250
       ],
       "parameters": {
@@ -193,11 +193,11 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1540,
-        -250
+        1760,
+        -440
       ],
       "parameters": {
-        "jsCode": "const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;\nconst reply = (state, httpStatus, extra = {}) => ({\n  result: { state, ...extra }, httpStatus,\n});\nconst output = (json) => [{ json, pairedItem: { item: 0 } }];\n\nconst { statusCode, body } = $input.first().json;\nconst sent = $('Read claim').itemMatching(0).json;\nlet report = { outcome: 'uncertain' };\nif (statusCode === 200 && body?.ok === true &&\n    Number.isSafeInteger(body.result?.message_id) && body.result.message_id > 0 &&\n    String(body.result?.chat?.id) === sent.payload.chat_id) {\n  report = { outcome: 'delivered', providerMessageId: body.result.message_id };\n} else if (statusCode === 429 && body?.ok === false && body.error_code === 429 &&\n           Number.isSafeInteger(body.parameters?.retry_after) &&\n           body.parameters.retry_after >= 1 && body.parameters.retry_after <= 86400) {\n  report = { outcome: 'rate_limited', retryAfterSeconds: body.parameters.retry_after };\n} else if ([400, 401, 403, 404].includes(statusCode) &&\n           body?.ok === false && body.error_code === statusCode) {\n  report = { outcome: 'failed' };\n}\nreturn output({ claimId: sent.claimId, report });"
+        "jsCode": "const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;\nconst reply = (state, httpStatus, extra = {}) => ({\n  result: { state, ...extra }, httpStatus,\n});\nconst output = (json) => [{ json, pairedItem: { item: 0 } }];\n\nconst { statusCode, body } = $input.first().json;\nconst sent = $('Prepare Telegram send').all(0, $runIndex)[0].json;\nlet report = { outcome: 'uncertain' };\nif (statusCode === 200 && body?.ok === true &&\n    Number.isSafeInteger(body.result?.message_id) && body.result.message_id > 0 &&\n    String(body.result?.chat?.id) === sent.payload.chat_id) {\n  report = { outcome: 'delivered', providerMessageId: body.result.message_id };\n} else if (statusCode === 429 && body?.ok === false && body.error_code === 429 &&\n           Number.isSafeInteger(body.parameters?.retry_after) &&\n           body.parameters.retry_after >= 1 && body.parameters.retry_after <= 86400) {\n  report = { outcome: 'rate_limited', retryAfterSeconds: body.parameters.retry_after };\n} else if ([400, 401, 403, 404].includes(statusCode) &&\n           body?.ok === false && body.error_code === statusCode) {\n  report = { outcome: 'failed' };\n}\nreturn output({ claimId: sent.claimId, report, reportAttempt: 1 });"
       }
     },
     {
@@ -206,7 +206,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        1760,
+        1980,
         -250
       ],
       "parameters": {
@@ -229,16 +229,13 @@
           "response": {
             "response": {
               "fullResponse": true,
-              "neverError": false,
+              "neverError": true,
               "responseFormat": "json"
             }
           }
         }
       },
-      "onError": "continueRegularOutput",
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 1000
+      "onError": "continueRegularOutput"
     },
     {
       "id": "read-recorded-result",
@@ -246,11 +243,11 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1980,
+        2200,
         -250
       ],
       "parameters": {
-        "jsCode": "const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;\nconst reply = (state, httpStatus, extra = {}) => ({\n  result: { state, ...extra }, httpStatus,\n});\nconst output = (json) => [{ json, pairedItem: { item: 0 } }];\n\nconst { statusCode, body } = $input.first().json;\nif (statusCode !== 200 || !body) return output(reply('result_unavailable', 503));\nif (['delivered', 'failed', 'uncertain'].includes(body.state)) return output(reply(body.state, 200));\nif (body.state !== 'retry_scheduled') return output(reply('result_unavailable', 503));\nconst remaining = Date.parse(body.retryAt) - Date.now();\nif (!Number.isFinite(remaining)) return output(reply('result_unavailable', 503));\nreturn output({\n  ...reply('retry_scheduled', 202, { retryAt: body.retryAt }),\n  delay: remaining <= 5000 && Date.now() - $('Validate dispatch').first().json.startedAt < 20000\n    ? Math.max(1, Math.ceil(remaining / 1000) + 1) : 0,\n});"
+        "jsCode": "const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;\nconst reply = (state, httpStatus, extra = {}) => ({\n  result: { state, ...extra }, httpStatus,\n});\nconst output = (json) => [{ json, pairedItem: { item: 0 } }];\n\nconst { statusCode, body } = $input.first().json;\nconst previous = $('Prepare result report').all(0, $runIndex)[0].json;\nconst transient = !statusCode || statusCode === 408 || statusCode === 429 || statusCode >= 500;\nif (transient && previous.reportAttempt < 3) {\n  return output({ ...previous, reportAttempt: previous.reportAttempt + 1,\n    reportDelay: previous.reportAttempt });\n}\nif (statusCode !== 200 || !body) return output(reply('result_unavailable', 503));\nif (['delivered', 'failed', 'uncertain'].includes(body.state)) return output(reply(body.state, 200));\nif (body.state !== 'retry_scheduled') return output(reply('result_unavailable', 503));\nconst remaining = Date.parse(body.retryAt) - Date.now();\nif (!Number.isFinite(remaining)) return output(reply('result_unavailable', 503));\nreturn output({\n  ...reply('retry_scheduled', 202, { retryAt: body.retryAt }),\n  delay: remaining <= 5000 && Date.now() - $('Validate dispatch').first().json.startedAt < 20000\n    ? Math.max(1, Math.ceil(remaining / 1000) + 1) : 0,\n});"
       }
     },
     {
@@ -329,6 +326,80 @@
           }
         }
       }
+    },
+    {
+      "id": "prepare-telegram-send",
+      "name": "Prepare Telegram send",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        -250
+      ],
+      "parameters": {
+        "jsCode": "return $input.all();"
+      }
+    },
+    {
+      "id": "prepare-result-report",
+      "name": "Prepare result report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        -250
+      ],
+      "parameters": {
+        "jsCode": "return $input.all();"
+      }
+    },
+    {
+      "id": "retry-reporting-result",
+      "name": "Retry reporting result",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2420,
+        -250
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "retry-reporting-result",
+              "leftValue": "={{ Boolean($json.reportDelay) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "wait-before-reporting-again",
+      "name": "Wait before reporting again",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2640,
+        -400
+      ],
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": "={{ $json.reportDelay }}",
+        "unit": "seconds"
+      }
     }
   ],
   "pinData": {},
@@ -399,7 +470,7 @@
       "main": [
         [
           {
-            "node": "Send Telegram notification",
+            "node": "Prepare Telegram send",
             "type": "main",
             "index": 0
           }
@@ -428,7 +499,7 @@
       "main": [
         [
           {
-            "node": "Record notification result",
+            "node": "Prepare result report",
             "type": "main",
             "index": 0
           }
@@ -450,7 +521,7 @@
       "main": [
         [
           {
-            "node": "Retry within this call",
+            "node": "Retry reporting result",
             "type": "main",
             "index": 0
           }
@@ -480,6 +551,57 @@
         [
           {
             "node": "Claim notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Telegram send": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare result report": {
+      "main": [
+        [
+          {
+            "node": "Record notification result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retry reporting result": {
+      "main": [
+        [
+          {
+            "node": "Wait before reporting again",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Retry within this call",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait before reporting again": {
+      "main": [
+        [
+          {
+            "node": "Prepare result report",
             "type": "main",
             "index": 0
           }

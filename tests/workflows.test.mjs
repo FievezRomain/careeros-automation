@@ -98,12 +98,14 @@ test('Telegram claims delivery before sending and retries only the result write'
   const report = get(dispatch, 'Record notification result');
   assert.match(claim.parameters.url, /\/claims/u);
   assert.match(claim.parameters.jsonHeaders, /headers\.authorization/u);
-  assert.equal(dispatch.connections['Has new claim'].main[0][0].node, send.name);
+  assert.equal(dispatch.connections['Has new claim'].main[0][0].node, 'Prepare Telegram send');
+  assert.equal(dispatch.connections['Prepare Telegram send'].main[0][0].node, send.name);
   assert.match(send.parameters.url, /https:\/\/api\.telegram\.org/u);
   assert.equal(send.retryOnFail, undefined);
   assert.equal(get(linking, 'Send private link code').retryOnFail, undefined);
-  assert.equal(report.retryOnFail, true);
-  assert.equal(report.maxTries, 3);
+  assert.equal(report.parameters.options.response.response.neverError, true);
+  assert.match(get(dispatch, 'Read recorded result').parameters.jsCode, /reportAttempt < 3/u);
+  assert.equal(dispatch.connections['Wait before reporting again'].main[0][0].node, 'Prepare result report');
   assert.equal(dispatch.connections['Wait before next claim'].main[0][0].node, claim.name);
 });
 
