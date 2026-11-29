@@ -1,0 +1,345 @@
+{
+  "name": "CareerOS V1-053 Telegram bot linking",
+  "nodes": [
+    {
+      "id": "telegram-update-webhook",
+      "name": "Telegram update webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "v1/telegram-bot-updates",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "00000000-0000-4000-8000-000000000054",
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "CAREEROS_TELEGRAM_BOT_INGRESS"
+        }
+      }
+    },
+    {
+      "id": "filter-private-start",
+      "name": "Filter private start",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;\nconst reply = (state, httpStatus, extra = {}) => ({\n  result: { state, ...extra }, httpStatus,\n});\nconst output = (json) => [{ json, pairedItem: { item: 0 } }];\nconst botReady = /^\\d+:[a-zA-Z0-9_-]{20,}$/.test($env.CAREEROS_TELEGRAM_BOT_TOKEN ?? '');\nconst communicationReady = /^https?:\\/\\/[a-zA-Z0-9.-]+(?::[1-9]\\d{0,4})?\\/?$/.test($env.COMMUNICATION_SERVICE_URL ?? '');\n\nconst body = $input.first().json.body;\nconst message = body?.message;\nif (!Number.isSafeInteger(body?.update_id) || body.update_id < 0 ||\n    message?.chat?.type !== 'private' || message?.from?.is_bot !== false ||\n    !Number.isSafeInteger(message.chat.id) || message.chat.id < 1 ||\n    message.chat.id !== message.from.id || message.text !== '/start') {\n  return output(reply('ignored', 200));\n}\nif (!botReady || !communicationReady ||\n    !/^[^\\s,]+$/.test($env.CAREEROS_TELEGRAM_BOT_ACTOR_TOKEN ?? '')) {\n  return output(reply('dependency_unavailable', 503));\n}\nreturn output({\n  updateId: body.update_id, chatId: message.chat.id, senderId: message.from.id, chatType: 'private',\n});"
+      }
+    },
+    {
+      "id": "is-private-start",
+      "name": "Is private start",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "is-private-start",
+              "leftValue": "={{ Number.isSafeInteger($json.updateId) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "issue-link-challenge",
+      "name": "Issue link challenge",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        -100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.COMMUNICATION_SERVICE_URL.replace(/\\/$/, '') + '/v1/internal/telegram-link-challenges' }}",
+        "sendHeaders": true,
+        "specifyHeaders": "json",
+        "jsonHeaders": "={{ JSON.stringify({ Authorization: 'Bearer ' + $env.CAREEROS_TELEGRAM_BOT_ACTOR_TOKEN }) }}",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "read-link-challenge",
+      "name": "Read link challenge",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        -100
+      ],
+      "parameters": {
+        "jsCode": "const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;\nconst reply = (state, httpStatus, extra = {}) => ({\n  result: { state, ...extra }, httpStatus,\n});\nconst output = (json) => [{ json, pairedItem: { item: 0 } }];\n\nconst { statusCode, body, headers } = $input.first().json;\nif (statusCode === 409 || headers?.['idempotency-replayed'] === 'true') {\n  return output(reply('ignored', 200));\n}\nif (statusCode !== 201 || typeof body?.code !== 'string' ||\n    !/^[a-zA-Z0-9_-]{43}$/.test(body.code) || !(Date.parse(body.expiresAt) > Date.now())) {\n  return output(reply('dependency_unavailable', 503));\n}\nreturn output({\n  payload: {\n    chat_id: $('Filter private start').first().json.chatId,\n    text: 'Confirmez votre association dans votre compte CareerOS avec ce code valable dix minutes :\\n' + body.code,\n  },\n});"
+      }
+    },
+    {
+      "id": "is-new-challenge",
+      "name": "Is new challenge",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        -100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "is-new-challenge",
+              "leftValue": "={{ Boolean($json.payload) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "send-private-link-code",
+      "name": "Send private link code",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        -230
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.CAREEROS_TELEGRAM_BOT_TOKEN + '/sendMessage' }}",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify($json.payload) }}",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "acknowledge-link-update",
+      "name": "Acknowledge link update",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        -230
+      ],
+      "parameters": {
+        "jsCode": "const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;\nconst reply = (state, httpStatus, extra = {}) => ({\n  result: { state, ...extra }, httpStatus,\n});\nconst output = (json) => [{ json, pairedItem: { item: 0 } }];\n\nconst { statusCode, body } = $input.first().json;\nconst sent = statusCode === 200 && body?.ok === true &&\n  Number.isSafeInteger(body.result?.message_id) && body.result.message_id > 0 &&\n  body.result?.chat?.id === $('Filter private start').first().json.chatId;\nreturn output(reply(sent ? 'code_sent' : 'code_delivery_unconfirmed', 200));"
+      }
+    },
+    {
+      "id": "return-outcome",
+      "name": "Return outcome",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1760,
+        120
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.result }}",
+        "options": {
+          "responseCode": "={{ $json.httpStatus }}",
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Telegram update webhook": {
+      "main": [
+        [
+          {
+            "node": "Filter private start",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter private start": {
+      "main": [
+        [
+          {
+            "node": "Is private start",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is private start": {
+      "main": [
+        [
+          {
+            "node": "Issue link challenge",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Issue link challenge": {
+      "main": [
+        [
+          {
+            "node": "Read link challenge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read link challenge": {
+      "main": [
+        [
+          {
+            "node": "Is new challenge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is new challenge": {
+      "main": [
+        [
+          {
+            "node": "Send private link code",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send private link code": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge link update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge link update": {
+      "main": [
+        [
+          {
+            "node": "Return outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false,
+    "executionTimeout": 55
+  },
+  "versionId": "00000000-0000-4000-8000-000000000054",
+  "tags": []
+}

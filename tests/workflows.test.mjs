@@ -78,6 +78,35 @@ test('daily discovery uses stable idempotency, exponential backoff and a minimal
   assert.equal(workflow.settings.saveDataErrorExecution, 'none');
 });
 
+test('Telegram claims delivery before sending and retries only the result write', () => {
+  const dispatch = workflows.find(item => item.name.includes('telegram-notifications')).value;
+  const linking = workflows.find(item => item.name.includes('telegram-bot-linking')).value;
+  const get = (workflow, name) => workflow.nodes.find(node => node.name === name);
+  assert.equal(dispatch.nodes[0].credentials.httpHeaderAuth.name, 'CAREEROS_TELEGRAM_DELIVERY_INGRESS');
+  assert.equal(linking.nodes[0].credentials.httpHeaderAuth.name, 'CAREEROS_TELEGRAM_BOT_INGRESS');
+  for (const workflow of [dispatch, linking]) {
+    assert.equal(workflow.settings.saveDataErrorExecution, 'none');
+    assert.equal(workflow.settings.saveDataSuccessExecution, 'none');
+    assert.equal(workflow.settings.saveManualExecutions, false);
+    assert.equal(workflow.settings.saveExecutionProgress, false);
+    for (const request of workflow.nodes.filter(node => node.type.endsWith('.httpRequest'))) {
+      assert.equal(request.parameters.options.redirect.redirect.followRedirects, false);
+    }
+  }
+  const claim = get(dispatch, 'Claim notification');
+  const send = get(dispatch, 'Send Telegram notification');
+  const report = get(dispatch, 'Record notification result');
+  assert.match(claim.parameters.url, /\/claims/u);
+  assert.match(claim.parameters.jsonHeaders, /headers\.authorization/u);
+  assert.equal(dispatch.connections['Has new claim'].main[0][0].node, send.name);
+  assert.match(send.parameters.url, /https:\/\/api\.telegram\.org/u);
+  assert.equal(send.retryOnFail, undefined);
+  assert.equal(get(linking, 'Send private link code').retryOnFail, undefined);
+  assert.equal(report.retryOnFail, true);
+  assert.equal(report.maxTries, 3);
+  assert.equal(dispatch.connections['Wait before next claim'].main[0][0].node, claim.name);
+});
+
 test('all workflow connections reference declared nodes', () => {
   for (const { name, value } of workflows) {
     const declared = new Set(value.nodes.map(node => node.name));

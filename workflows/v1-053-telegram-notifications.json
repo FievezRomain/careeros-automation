@@ -1,0 +1,501 @@
+{
+  "name": "CareerOS V1-053 Telegram notification dispatch",
+  "nodes": [
+    {
+      "id": "dispatch-webhook",
+      "name": "Dispatch webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "v1/telegram-notifications",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "00000000-0000-4000-8000-000000000053",
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "CAREEROS_TELEGRAM_DELIVERY_INGRESS"
+        }
+      }
+    },
+    {
+      "id": "validate-dispatch",
+      "name": "Validate dispatch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;\nconst reply = (state, httpStatus, extra = {}) => ({\n  result: { state, ...extra }, httpStatus,\n});\nconst output = (json) => [{ json, pairedItem: { item: 0 } }];\nconst botReady = /^\\d+:[a-zA-Z0-9_-]{20,}$/.test($env.CAREEROS_TELEGRAM_BOT_TOKEN ?? '');\nconst communicationReady = /^https?:\\/\\/[a-zA-Z0-9.-]+(?::[1-9]\\d{0,4})?\\/?$/.test($env.COMMUNICATION_SERVICE_URL ?? '');\n\nconst { body, headers } = $input.first().json;\nconst correlationId = headers?.['x-correlation-id'];\nconst requestId = body?.requestId;\nconst valid = body && Object.keys(body).length === 1 &&\n  typeof requestId === 'string' && UUID.test(requestId) &&\n  typeof correlationId === 'string' && UUID.test(correlationId) &&\n  /^Bearer [^\\s,]+$/i.test(headers?.authorization ?? '');\nif (!valid) return output(reply('invalid_request', 400));\nconst webOrigin = ($env.CAREEROS_WEB_URL ?? '').replace(/\\/$/, '');\nif (!botReady || !communicationReady || !/^https:\\/\\/[a-zA-Z0-9.-]+(?::[1-9]\\d{0,4})?$/.test(webOrigin)) {\n  return output({ ...reply('dependency_unavailable', 503), correlationId });\n}\nreturn output({ requestId: requestId.toLowerCase(), correlationId, webOrigin, startedAt: Date.now() });"
+      }
+    },
+    {
+      "id": "can-request-claim",
+      "name": "Can request claim",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "can-request-claim",
+              "leftValue": "={{ Boolean($json.requestId) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "claim-notification",
+      "name": "Claim notification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        -100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.COMMUNICATION_SERVICE_URL.replace(/\\/$/, '') + '/v1/internal/notification-delivery-requests/' + $('Validate dispatch').first().json.requestId + '/claims' }}",
+        "sendHeaders": true,
+        "specifyHeaders": "json",
+        "jsonHeaders": "={{ JSON.stringify({ Authorization: $('Dispatch webhook').first().json.headers.authorization, 'X-Correlation-ID': $('Validate dispatch').first().json.correlationId }) }}",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ '{}' }}",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "read-claim",
+      "name": "Read claim",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        -100
+      ],
+      "parameters": {
+        "jsCode": "const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;\nconst reply = (state, httpStatus, extra = {}) => ({\n  result: { state, ...extra }, httpStatus,\n});\nconst output = (json) => [{ json, pairedItem: { item: 0 } }];\n\nconst { body, statusCode } = $input.first().json;\nconst context = $('Validate dispatch').first().json;\nif (statusCode === 401 || statusCode === 403) return output(reply('forbidden', statusCode));\nif (statusCode === 404) return output(reply('not_found', 404));\nif (statusCode === 409) return output(reply('unavailable', 409));\nif (statusCode !== 200 || !body) return output(reply('dependency_unavailable', 503));\nif (body.state === 'retry_scheduled') {\n  const remaining = Date.parse(body.retryAt) - Date.now();\n  if (!Number.isFinite(remaining)) return output(reply('dependency_unavailable', 503));\n  const next = reply('retry_scheduled', 202, { retryAt: body.retryAt });\n  return output({\n    ...next,\n    delay: remaining <= 5000 && Date.now() - context.startedAt < 20000\n      ? Math.max(1, Math.ceil(remaining / 1000) + 1) : 0,\n  });\n}\nif (body.state === 'sending') return output(reply('sending', 202));\nif (['delivered', 'failed', 'uncertain'].includes(body.state)) return output(reply(body.state, 200));\nconst request = body.request;\nconst expiresAt = Date.parse(body.expiresAt);\nif (body.state !== 'granted' || !UUID.test(body.claimId ?? '') ||\n    !Number.isFinite(expiresAt) || expiresAt <= Date.now() ||\n    request?.requestId !== context.requestId || request?.channel !== 'telegram' ||\n    request?.reason !== 'new_matching_opportunity' ||\n    typeof request.recipientReference !== 'string' ||\n    !/^[1-9]\\d{0,15}$/.test(request.recipientReference) ||\n    !Number.isSafeInteger(Number(request.recipientReference)) ||\n    !Number.isSafeInteger(request.notificationCount) || request.notificationCount < 1 ||\n    !(request.targetPath === '/app/jobs' ||\n      (typeof request.targetPath === 'string' && request.targetPath.startsWith('/app/jobs/') &&\n        UUID.test(request.targetPath.slice('/app/jobs/'.length))))) {\n  return output(reply('dependency_unavailable', 503));\n}\nconst summary = request.notificationCount === 1\n  ? 'Une nouvelle offre correspond à vos critères.'\n  : 'De nouvelles offres correspondent à vos critères.';\nreturn output({\n  claimId: body.claimId,\n  payload: {\n    chat_id: request.recipientReference,\n    text: summary + '\\n' + context.webOrigin + request.targetPath,\n    link_preview_options: { is_disabled: true },\n  },\n});"
+      }
+    },
+    {
+      "id": "has-new-claim",
+      "name": "Has new claim",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        -100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "has-new-claim",
+              "leftValue": "={{ Boolean($json.claimId) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "send-telegram-notification",
+      "name": "Send Telegram notification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        -250
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.CAREEROS_TELEGRAM_BOT_TOKEN + '/sendMessage' }}",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify($json.payload) }}",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "classify-telegram-result",
+      "name": "Classify Telegram result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        -250
+      ],
+      "parameters": {
+        "jsCode": "const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;\nconst reply = (state, httpStatus, extra = {}) => ({\n  result: { state, ...extra }, httpStatus,\n});\nconst output = (json) => [{ json, pairedItem: { item: 0 } }];\n\nconst { statusCode, body } = $input.first().json;\nconst sent = $('Read claim').itemMatching(0).json;\nlet report = { outcome: 'uncertain' };\nif (statusCode === 200 && body?.ok === true &&\n    Number.isSafeInteger(body.result?.message_id) && body.result.message_id > 0 &&\n    String(body.result?.chat?.id) === sent.payload.chat_id) {\n  report = { outcome: 'delivered', providerMessageId: body.result.message_id };\n} else if (statusCode === 429 && body?.ok === false && body.error_code === 429 &&\n           Number.isSafeInteger(body.parameters?.retry_after) &&\n           body.parameters.retry_after >= 1 && body.parameters.retry_after <= 86400) {\n  report = { outcome: 'rate_limited', retryAfterSeconds: body.parameters.retry_after };\n} else if ([400, 401, 403, 404].includes(statusCode) &&\n           body?.ok === false && body.error_code === statusCode) {\n  report = { outcome: 'failed' };\n}\nreturn output({ claimId: sent.claimId, report });"
+      }
+    },
+    {
+      "id": "record-notification-result",
+      "name": "Record notification result",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1760,
+        -250
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.COMMUNICATION_SERVICE_URL.replace(/\\/$/, '') + '/v1/internal/notification-delivery-requests/' + $('Validate dispatch').first().json.requestId + '/claims' + '/' + $json.claimId + '/result' }}",
+        "sendHeaders": true,
+        "specifyHeaders": "json",
+        "jsonHeaders": "={{ JSON.stringify({ Authorization: $('Dispatch webhook').first().json.headers.authorization, 'X-Correlation-ID': $('Validate dispatch').first().json.correlationId }) }}",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify($json.report) }}",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": false,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "read-recorded-result",
+      "name": "Read recorded result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        -250
+      ],
+      "parameters": {
+        "jsCode": "const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;\nconst reply = (state, httpStatus, extra = {}) => ({\n  result: { state, ...extra }, httpStatus,\n});\nconst output = (json) => [{ json, pairedItem: { item: 0 } }];\n\nconst { statusCode, body } = $input.first().json;\nif (statusCode !== 200 || !body) return output(reply('result_unavailable', 503));\nif (['delivered', 'failed', 'uncertain'].includes(body.state)) return output(reply(body.state, 200));\nif (body.state !== 'retry_scheduled') return output(reply('result_unavailable', 503));\nconst remaining = Date.parse(body.retryAt) - Date.now();\nif (!Number.isFinite(remaining)) return output(reply('result_unavailable', 503));\nreturn output({\n  ...reply('retry_scheduled', 202, { retryAt: body.retryAt }),\n  delay: remaining <= 5000 && Date.now() - $('Validate dispatch').first().json.startedAt < 20000\n    ? Math.max(1, Math.ceil(remaining / 1000) + 1) : 0,\n});"
+      }
+    },
+    {
+      "id": "retry-within-this-call",
+      "name": "Retry within this call",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "retry-within-this-call",
+              "leftValue": "={{ Boolean($json.delay) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "wait-before-next-claim",
+      "name": "Wait before next claim",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1540,
+        100
+      ],
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": "={{ $json.delay }}",
+        "unit": "seconds"
+      }
+    },
+    {
+      "id": "return-outcome",
+      "name": "Return outcome",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1760,
+        280
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.result }}",
+        "options": {
+          "responseCode": "={{ $json.httpStatus }}",
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              },
+              {
+                "name": "X-Correlation-ID",
+                "value": "={{ $('Validate dispatch').first().json.correlationId ?? '' }}"
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Dispatch webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate dispatch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate dispatch": {
+      "main": [
+        [
+          {
+            "node": "Can request claim",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Can request claim": {
+      "main": [
+        [
+          {
+            "node": "Claim notification",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim notification": {
+      "main": [
+        [
+          {
+            "node": "Read claim",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read claim": {
+      "main": [
+        [
+          {
+            "node": "Has new claim",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has new claim": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram notification",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Retry within this call",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Telegram notification": {
+      "main": [
+        [
+          {
+            "node": "Classify Telegram result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Telegram result": {
+      "main": [
+        [
+          {
+            "node": "Record notification result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record notification result": {
+      "main": [
+        [
+          {
+            "node": "Read recorded result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read recorded result": {
+      "main": [
+        [
+          {
+            "node": "Retry within this call",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retry within this call": {
+      "main": [
+        [
+          {
+            "node": "Wait before next claim",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait before next claim": {
+      "main": [
+        [
+          {
+            "node": "Claim notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false,
+    "executionTimeout": 55
+  },
+  "versionId": "00000000-0000-4000-8000-000000000053",
+  "tags": []
+}
