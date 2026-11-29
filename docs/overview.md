@@ -43,6 +43,14 @@ recorded failed delivery returns the failure receipt. Execution payloads and
 credentials are excluded from persisted workflow execution data. The workspace
 publishes the command and result schemas in the Automation OpenAPI contract.
 
+## V1-053 Telegram notification delivery
+
+The private dispatch webhook sends opted-in recommendation notices. Communication
+grants each attempt, owns the result and exposes it in the person's history.
+Telegram rate limits can schedule a bounded retry. Ambiguous sends remain visible.
+The second webhook answers private bot starts with association codes.
+See [setup and replay](v1-053-runbook.md).
+
 ## V1-056 daily discovery
 
 - `v1-056-profile-search-projection.json` consumes
