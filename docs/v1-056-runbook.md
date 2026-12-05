@@ -6,17 +6,19 @@
 2. Configure the n8n RabbitMQ credential named `CAREEROS_RABBITMQ` outside the repository.
 3. Set `JOB_SERVICE_URL` and inject `CAREEROS_AUTOMATION_TOKEN` from the environment secret
    store. The token needs only `discovery:write` and `discovery:run`.
-4. Bind `careeros.profile.match-relevant-change.v1` as a durable quorum queue with the
-   profile exchange and configure its dead-letter exchange/queue as
+4. Bind `careeros.profile.match-relevant-change.v1` as a durable quorum queue to
+   `careeros.profile` with routing key `profile.match-relevant-change.v1` and configure
+   its dead-letter exchange/queue as
    `careeros.profile.match-relevant-change.v1.dlq`.
 5. Configure `careeros.discovery.run.v1.dlq` as a durable quorum queue, then activate the
    projection workflow before the scheduled workflow.
 
 ## Delivery behavior
 
-- Profile events are acknowledged only after the job-service projection call succeeds.
-  Failed executions remain retryable and broker redelivery is safe because `eventId` is
-  idempotent.
+- Profile events without a search projection complete without calling the job service.
+  Complete search events are acknowledged after the job-service projection call
+  succeeds. A partial search projection fails validation. Failed executions remain
+  retryable and broker redelivery is safe because `eventId` is idempotent.
 - Scheduled discovery uses one stable idempotency key per 15-minute UTC bucket. Attempts use
   30, 120 and 480 second waits; after the fourth failure a minimal dead-letter record is
   published.

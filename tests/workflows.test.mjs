@@ -56,6 +56,29 @@ test('profile projection validates the versioned event before forwarding it', ()
   assert.equal(request.retryOnFail, true);
   assert.equal(request.maxTries, 4);
   assert.match(request.parameters.body, /JSON\.stringify\(\$json\)/u);
+
+  const [trigger, code] = workflow.nodes;
+  assert.equal(trigger.parameters.options.assertQueue, false);
+  assert.equal(trigger.parameters.options.onlyContent, true);
+  assert.equal(trigger.parameters.options.acknowledge, 'executionFinishesSuccessfully');
+  const validate = new Function('$json', code.parameters.jsCode);
+  const profile = {
+    eventType: 'profile.match-relevant-change.v1',
+    schemaVersion: '1.0',
+    eventId: '00000000-0000-4000-8000-000000000057',
+    occurredAt: '2026-12-01T10:00:00Z',
+    correlationId: 'synthetic-correlation',
+    idempotencyKey: 'synthetic-idempotency',
+    tenantId: '00000000-0000-4000-8000-000000000001',
+    accountId: '00000000-0000-4000-8000-000000000002',
+    changedFields: ['skills'],
+  };
+  assert.deepEqual(validate(profile), []);
+  const active = { ...profile, criteriaVersionId: 'synthetic-version', state: 'active',
+    schedule: { timezone: 'Europe/Paris' }, searchSignature: { targetRoles: ['Engineer'] } };
+  assert.deepEqual(validate(active), [{ json: active }]);
+  assert.throws(() => validate({ ...active, schedule: null }), /missing schedule/u);
+  assert.throws(() => validate({ ...profile, schemaVersion: '2.0' }), /unsupported profile event/u);
 });
 
 test('daily discovery uses stable idempotency, exponential backoff and a minimal DLQ record', () => {
