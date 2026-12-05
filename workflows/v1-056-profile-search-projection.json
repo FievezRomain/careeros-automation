@@ -12,8 +12,9 @@
         "queue": "careeros.profile.match-relevant-change.v1",
         "options": {
           "acknowledge": "executionFinishesSuccessfully",
-          "durable": true,
-          "jsonParseBody": true
+          "assertQueue": false,
+          "jsonParseBody": true,
+          "onlyContent": true
         }
       },
       "credentials": {
@@ -29,7 +30,7 @@
       "typeVersion": 2,
       "position": [240, 0],
       "parameters": {
-        "jsCode": "const event = $json;\nif (event.eventType !== 'profile.match-relevant-change.v1' || event.schemaVersion !== '1.0') throw new Error('unsupported profile event');\nfor (const key of ['eventId','correlationId','idempotencyKey','tenantId','accountId','criteriaVersionId','state','schedule','searchSignature']) if (event[key] == null) throw new Error(`missing ${key}`);\nreturn [{json: event}];"
+        "jsCode": "const event = $json;\nif (event.eventType !== 'profile.match-relevant-change.v1' || event.schemaVersion !== '1.0') throw new Error('unsupported profile event');\nfor (const key of ['eventId','occurredAt','correlationId','idempotencyKey','tenantId','accountId','changedFields']) if (event[key] == null) throw new Error(`missing ${key}`);\nconst search = ['criteriaVersionId', 'state', 'schedule', 'searchSignature'];\nif (search.every(key => event[key] == null)) return [];\nfor (const key of search) if (event[key] == null) throw new Error(`missing ${key}`);\nreturn [{json: event}];"
       }
     },
     {
@@ -63,7 +64,7 @@
     "Profile match-relevant change": {"main": [[{"node": "Validate versioned event", "type": "main", "index": 0}]]},
     "Validate versioned event": {"main": [[{"node": "Synchronize job discovery projection", "type": "main", "index": 0}]]}
   },
-  "settings": {"executionOrder": "v1"},
+  "settings": {"executionOrder": "v1", "saveDataErrorExecution": "none", "saveDataSuccessExecution": "none", "saveManualExecutions": false},
   "meta": {
     "careeros": {
       "story": "V1-056",
